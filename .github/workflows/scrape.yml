@@ -1,9 +1,9 @@
 name: Scrape & Deploy
 
 # Repo publik ini HANYA berisi workflow. Source aplikasi tetap privat: job ini
-# meng-clone devanjing/RateTopup memakai secret SOURCE_TOKEN, menjalankan
-# scraper, membangun situs statis, deploy ke Netlify, lalu menyimpan snapshot
-# SQLite ke branch `data` repo ini.
+# meng-clone devanjing/RateTopup memakai secret SOURCE_SSH_KEY (deploy key
+# read-only), menjalankan scraper, membangun situs statis, deploy ke Netlify,
+# lalu menyimpan snapshot SQLite ke branch `data` repo ini.
 #
 # Kenapa begini: GitHub Actions di repo publik tidak memotong kuota menit,
 # tetapi source tidak perlu (dan tidak boleh) ikut terbuka.
@@ -44,12 +44,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - name: Periksa SOURCE_TOKEN
+      - name: Periksa SOURCE_SSH_KEY
         env:
-          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          SOURCE_SSH_KEY: ${{ secrets.SOURCE_SSH_KEY }}
         run: |
-          if [ -z "$SOURCE_TOKEN" ]; then
-            echo "::error::Secret SOURCE_TOKEN belum diisi (PAT Contents: Read ke devanjing/RateTopup)."
+          if [ -z "$SOURCE_SSH_KEY" ]; then
+            echo "::error::Secret SOURCE_SSH_KEY belum diisi (deploy key read-only ke devanjing/RateTopup)."
             exit 1
           fi
 
@@ -64,7 +64,7 @@ jobs:
         with:
           repository: devanjing/RateTopup
           ref: main
-          token: ${{ secrets.SOURCE_TOKEN }}
+          ssh-key: ${{ secrets.SOURCE_SSH_KEY }}
           path: app
 
       - uses: actions/setup-node@v4

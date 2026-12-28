@@ -3,7 +3,7 @@
 Repo ini **hanya berisi workflow** untuk menjalankan scraper dan build situs
 statis RateTopup. Source aplikasi tetap privat di
 [`devanjing/RateTopup`](https://github.com/devanjing/RateTopup); workflow di
-sini meng-clone repo tersebut saat run memakai secret `SOURCE_TOKEN`.
+sini meng-clone repo tersebut saat run memakai secret `SOURCE_SSH_KEY` (deploy key read-only).
 
 Tujuannya satu: GitHub Actions di repo publik tidak memotong kuota menit, jadi
 scrape harian dan build statis bisa berjalan gratis tanpa membuka kode.
@@ -22,9 +22,12 @@ selalu satu commit + force push) supaya riwayat repo tidak membengkak.
 
 | Secret | Isi |
 | --- | --- |
-| `SOURCE_TOKEN` | Fine-grained PAT / token dengan akses **Contents: Read** ke `devanjing/RateTopup` |
+| `SOURCE_SSH_KEY` | Private key deploy key **read-only** ke `devanjing/RateTopup` |
 | `NETLIFY_AUTH_TOKEN` | Token Netlify (opsional; tanpa ini build tetap jalan, deploy dilewati) |
 | `NETLIFY_SITE_ID` | ID situs Netlify (opsional, pasangan token di atas) |
+
+Deploy key dibuat sekali di repo privat (Settings → Deploy keys → Add deploy key, **jangan** centang
+"Allow write access"), lalu private key-nya disimpan sebagai secret `SOURCE_SSH_KEY` di repo ini.
 
 Variable opsional: `SITE_ORIGIN` (default `https://ratetopup.netlify.app`).
 
