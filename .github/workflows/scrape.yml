@@ -1,0 +1,158 @@
+name: Scrape & Deploy
+
+# Repo publik ini HANYA berisi workflow. Source aplikasi tetap privat: job ini
+# meng-clone devanjing/RateTopup memakai secret SOURCE_TOKEN, menjalankan
+# scraper, membangun situs statis, deploy ke Netlify, lalu menyimpan snapshot
+# SQLite ke branch `data` repo ini.
+#
+# Kenapa begini: GitHub Actions di repo publik tidak memotong kuota menit,
+# tetapi source tidak perlu (dan tidak boleh) ikut terbuka.
+on:
+  schedule:
+    # 01:17 WIB (18:17 UTC) setiap hari.
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Mode scrape'
+        type: choice
+        default: due
+        options:
+          - due
+          - all
+          - none
+      deploy:
+        description: 'Deploy ke Netlify setelah build'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scrape-deploy
+  cancel-in-progress: false
+
+env:
+  ORIGIN: ${{ vars.SITE_ORIGIN || 'https://ratetopup.netlify.app' }}
+  # Relatif terhadap cwd `app/` (source privat di-clone ke sana).
+  DATABASE_PATH: data/ratetopup.db
+
+jobs:
+  scrape:
+    if: github.repository == 'devanjing/ratetopup-public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Periksa SOURCE_TOKEN
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          if [ -z "$SOURCE_TOKEN" ]; then
+            echo "::error::Secret SOURCE_TOKEN belum diisi (PAT Contents: Read ke devanjing/RateTopup)."
+            exit 1
+          fi
+
+      - name: Checkout repo publik (state)
+        uses: actions/checkout@v4
+        with:
+          path: state
+          fetch-depth: 0
+
+      - name: Checkout source privat
+        uses: actions/checkout@v4
+        with:
+          repository: devanjing/RateTopup
+          ref: main
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Pulihkan snapshot DB dari branch data
+        working-directory: state
+        run: |
+          set -euo pipefail
+          mkdir -p ../app/data
+          if git fetch origin data; then
+            if git show origin/data:ratetopup.db > ../app/data/ratetopup.db 2>/dev/null; then
+              echo "Snapshot DB dipulihkan ($(du -h ../app/data/ratetopup.db | cut -f1))."
+            else
+              echo "Branch data belum punya ratetopup.db."
+            fi
+          else
+            echo "Branch data belum ada; mulai dari database kosong."
+          fi
+
+      - name: Pasang dependensi
+        working-directory: app
+        run: npm ci
+
+      - name: Migrasi database
+        working-directory: app
+        run: npm run db:migrate
+
+      - name: Scrape Vendor
+        working-directory: app
+        env:
+          MODE: ${{ inputs.mode || 'due' }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = "none" ]; then
+            echo "Scrape dilewati (mode none)."
+            exit 0
+          fi
+          npm run scrape -- "--${MODE}"
+
+      - name: Preflight katalog
+        working-directory: app
+        run: npm run preflight
+
+      - name: Build situs statis
+        working-directory: app
+        run: npm run build:static
+
+      - name: Deploy ke Netlify
+        working-directory: app
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+          DEPLOY_REQUESTED: ${{ github.event_name == 'schedule' && 'true' || inputs.deploy }}
+        run: |
+          set -euo pipefail
+          if [ "$DEPLOY_REQUESTED" != "true" ]; then
+            echo "Deploy dilewati (input deploy=false)."
+            exit 0
+          fi
+          if [ -z "$NETLIFY_AUTH_TOKEN" ] || [ -z "$NETLIFY_SITE_ID" ]; then
+            echo "::warning::NETLIFY_AUTH_TOKEN / NETLIFY_SITE_ID belum diisi; build dibuat tanpa deploy."
+            exit 0
+          fi
+          npx --yes netlify-cli@latest deploy \
+            --prod \
+            --dir=build \
+            --site "$NETLIFY_SITE_ID" \
+            --message "scrape-deploy ${GITHUB_SHA::7}"
+
+      - name: Simpan snapshot DB ke branch data
+        run: |
+          set -euo pipefail
+          cd app
+          npm run db:snapshot -- /tmp/ratetopup.db
+          cd ../state
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Branch `data` sengaja hanya berisi satu commit snapshot terbaru
+          # (force push) agar riwayat repo tidak membengkak puluhan MB per hari.
+          git worktree add --orphan -b data-snapshot /tmp/data
+          cp /tmp/ratetopup.db /tmp/data/ratetopup.db
+          cd /tmp/data
+          git add ratetopup.db
+          git commit -m "data: snapshot $(date -u +%FT%TZ)"
+          git push --force origin HEAD:data
